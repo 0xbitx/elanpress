@@ -115,8 +115,8 @@ fprintd-enroll
 fprintd-verify
 ```
 
-Enable fingerprint authentication for PAM prompts (`sudo`, `su`, login, screen
-lock). On Debian/Ubuntu/Kali/Mint this can be done with:
+Enable fingerprint authentication for PAM prompts (login, screen lock, `sudo`,
+`su`). On Debian/Ubuntu/Kali/Mint this can be done with:
 
 ```bash
 sudo pam-auth-update --enable fprintd
@@ -133,8 +133,21 @@ auth        sufficient    pam_fprintd.so
 The exact file and stack layout differ per distribution; keep password
 authentication as a fallback so a failed sensor read does not lock you out.
 
-For `sudo`, enroll the fingerprint as your normal user. For `su -` to root,
-enroll a fingerprint for root as well:
+### Use the fingerprint sensor instead of a terminal password
+
+Test `sudo` with fingerprint authentication. `sudo -k` clears any cached
+password timestamp so the next command must authenticate again:
+
+```bash
+sudo -k
+sudo true
+```
+
+When `Place your right index finger on the fingerprint reader` appears, touch
+the sensor. On a match, `sudo` runs the command without asking for a password.
+
+`sudo` authenticates the invoking user, so enroll the fingerprint as your
+normal user. For `su -` to root, enroll a fingerprint for root as well:
 
 ```bash
 sudo fprintd-enroll root
@@ -142,6 +155,28 @@ sudo fprintd-enroll root
 
 Keep password fallback enabled in PAM so a failed sensor read does not lock you
 out.
+
+If the fingerprint matches but `sudo` still shows `[sudo] password for
+localhost:`, an optional KDE Wallet module (`pam_kwallet5.so`) is asking for a
+password to unlock the wallet after fingerprint authentication. Remove its
+optional `auth` line from `common-auth`:
+
+```bash
+sudo cp /etc/pam.d/common-auth /etc/pam.d/common-auth.bak
+sudo sed -i '/^auth[[:space:]]\+optional[[:space:]]\+pam_kwallet5\.so/d' /etc/pam.d/common-auth
+```
+
+Then verify again:
+
+```bash
+grep -n 'pam_fprintd\|pam_kwallet5' /etc/pam.d/common-auth
+sudo -k
+sudo true
+```
+
+This keeps KWallet's session auto-start and the wallet `auth` lines in
+graphical display-manager PAM files such as `/etc/pam.d/sddm` and
+`/etc/pam.d/kde`.
 
 ## Driver tuning
 
