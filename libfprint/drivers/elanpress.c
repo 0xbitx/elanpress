@@ -986,6 +986,39 @@ elanpress_enroll (FpDevice *dev)
 
 
 static void
+elanpress_report_mismatch (FpDevice *dev, FpiDeviceAction action)
+{
+  if (fpi_device_has_match_callback (dev))
+    {
+      GError *retry = fpi_device_retry_new (FP_DEVICE_RETRY_GENERAL);
+
+      fp_dbg ("no match, retrying");
+      if (action == FPI_DEVICE_ACTION_IDENTIFY)
+        {
+          fpi_device_identify_report (dev, NULL, NULL, retry);
+          fpi_device_identify_complete (dev, NULL);
+        }
+      else
+        {
+          fpi_device_verify_report (dev, FPI_MATCH_ERROR, NULL, retry);
+          fpi_device_verify_complete (dev, NULL);
+        }
+      return;
+    }
+
+  if (action == FPI_DEVICE_ACTION_IDENTIFY)
+    {
+      fpi_device_identify_report (dev, NULL, NULL, NULL);
+      fpi_device_identify_complete (dev, NULL);
+    }
+  else
+    {
+      fpi_device_verify_report (dev, FPI_MATCH_FAIL, NULL, NULL);
+      fpi_device_verify_complete (dev, NULL);
+    }
+}
+
+static void
 elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
 {
   FpiDeviceElanPress *self = FPI_DEVICE_ELANPRESS (dev);
@@ -1039,10 +1072,14 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
       fp_dbg ("identify: best %.3f (threshold %.2f) dx %d dy %d rot %.0f",
               best, self->params.threshold, res.dx, res.dy, res.rot);
       if (best >= self->params.threshold && best_print)
-        fpi_device_identify_report (dev, best_print, NULL, NULL);
+        {
+          fpi_device_identify_report (dev, best_print, NULL, NULL);
+          fpi_device_identify_complete (dev, NULL);
+        }
       else
-        fpi_device_identify_report (dev, NULL, NULL, NULL);
-      fpi_device_identify_complete (dev, NULL);
+        {
+          elanpress_report_mismatch (dev, action);
+        }
     }
   else
     {
@@ -1064,11 +1101,15 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
           return;
         }
 
-      fpi_device_verify_report (dev,
-                                c >= self->params.threshold ?
-                                FPI_MATCH_SUCCESS : FPI_MATCH_FAIL,
-                                NULL, NULL);
-      fpi_device_verify_complete (dev, NULL);
+      if (c >= self->params.threshold)
+        {
+          fpi_device_verify_report (dev, FPI_MATCH_SUCCESS, NULL, NULL);
+          fpi_device_verify_complete (dev, NULL);
+        }
+      else
+        {
+          elanpress_report_mismatch (dev, action);
+        }
     }
 }
 

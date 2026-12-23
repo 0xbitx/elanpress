@@ -554,6 +554,22 @@ fpi_device_action_is_cancelled (FpDevice *device)
   return g_cancellable_is_cancelled (priv->current_cancellable);
 }
 
+gboolean
+fpi_device_has_match_callback (FpDevice *device)
+{
+  FpDevicePrivate *priv = fp_device_get_instance_private (device);
+  FpMatchData *data;
+
+  g_return_val_if_fail (FP_IS_DEVICE (device), FALSE);
+  g_return_val_if_fail (priv->current_action == FPI_DEVICE_ACTION_VERIFY ||
+                        priv->current_action == FPI_DEVICE_ACTION_IDENTIFY, FALSE);
+
+  data = g_task_get_task_data (priv->current_task);
+  g_assert (data);
+
+  return data->match_cb != NULL;
+}
+
 
 
 

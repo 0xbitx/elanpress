@@ -1,0 +1,240 @@
+--- a/contents/lockscreen/LockScreenUi.qml
++++ b/contents/lockscreen/LockScreenUi.qml
+@@ -36,15 +36,88 @@
+         }
+     }
+ 
++    function tryStartAuthentication() {
++        if (authenticator.unlocked || authenticator.state !== 0) {
++            return;
++        }
++        const wait = PasswordSync.nextAttemptAt - Date.now();
++        if (wait > 0) {
++            restartTimer.interval = wait + 50;
++            restartTimer.restart();
++            return;
++        }
++        PasswordSync.autoRestarting = false;
++        authenticator.startAuthenticating();
++    }
++
++    function cancelDrainPrompt() {
++        PasswordSync.drainCancelPending = true;
++        drainCancelTimer.restart();
++    }
++
++    function maintainUnattendedAuthentication() {
++        if (PasswordSync.autoRestarting || authenticator.unlocked) {
++            return;
++        }
++        if (PasswordSync.uiVisibleCount > 0 || PasswordSync.password.length > 0) {
++            return;
++        }
++        if (lockScreenRoot.blockUI || mainBlock.mainPasswordBox.text.length > 0
++                || graceLockTimer.running || Date.now() < PasswordSync.nextAttemptAt) {
++            return;
++        }
++        if (authenticator.state === 0) {
++            tryStartAuthentication();
++            return;
++        }
++        if (PasswordSync.authStartedAt <= 0) {
++            PasswordSync.authStartedAt = Date.now();
++            return;
++        }
++        if (PasswordSync.awaitingPrompt
++                && Date.now() - PasswordSync.authStartedAt >= 10500
++                && (authenticator.prompt.length > 0 || authenticator.promptForSecret.length > 0)) {
++            PasswordSync.awaitingPrompt = false;
++            PasswordSync.autoRestarting = true;
++            PasswordSync.drainCancelPending = false;
++            authenticator.cancel();
++        }
++    }
++
+     Kirigami.Theme.inherit: false
+     Kirigami.Theme.colorSet: Kirigami.Theme.Complementary
+ 
+     Connections {
+         target: authenticator
++        function onStateChanged() {
++            if (authenticator.state === 1) {
++                PasswordSync.authStartedAt = Date.now();
++                PasswordSync.autoRestarting = false;
++                PasswordSync.drainCancelPending = false;
++                PasswordSync.nextAttemptAt = 0;
++            }
++            PasswordSync.awaitingPrompt = false;
++        }
++
++        function onLoginFailedDelayStarted(what, auth, uSecDelay) {
++            const delayMs = Math.ceil(uSecDelay / 1000);
++            if (what === 0 && delayMs > 0) {
++                PasswordSync.nextAttemptAt = Math.max(PasswordSync.nextAttemptAt,
++                                                       Date.now() + delayMs + 100);
++            }
++        }
++
+         function onFailed(kind) {
+             if (kind != 0) { // if this is coming from the noninteractive authenticators
+                 return;
+             }
++            PasswordSync.awaitingPrompt = false;
++            if (PasswordSync.autoRestarting) {
++                const delay = Math.max(0, PasswordSync.nextAttemptAt - Date.now()) + 50;
++                restartTimer.interval = delay;
++                restartTimer.restart();
++                return;
++            }
+             const msg = i18ndc("plasma_shell_org.kde.plasma.desktop", "@info:status", "Unlocking failed");
+             lockScreenUi.handleMessage(msg);
+             graceLockTimer.restart();
+@@ -53,17 +126,13 @@
+         }
+ 
+         function onSucceeded() {
+-            if (authenticator.hadPrompt) {
+-                Qt.quit();
+-            } else {
+-                mainStack.replace(null, Qt.resolvedUrl("NoPasswordUnlock.qml"),
+-                    {
+-                        userListModel: users
+-                    },
+-                    StackView.Immediate,
+-                );
+-                mainStack.forceActiveFocus();
+-            }
++            PasswordSync.awaitingPrompt = false;
++            PasswordSync.autoRestarting = false;
++            PasswordSync.drainCancelPending = false;
++            PasswordSync.nextAttemptAt = 0;
++            restartTimer.stop();
++            drainCancelTimer.stop();
++            Qt.quit();
+         }
+ 
+         function onInfoMessageChanged() {
+@@ -75,9 +144,19 @@
+         }
+ 
+         function onPromptChanged(msg) {
++            if (PasswordSync.autoRestarting) {
++                cancelDrainPrompt();
++                return;
++            }
++            PasswordSync.awaitingPrompt = true;
+             lockScreenUi.handleMessage(authenticator.prompt);
+         }
+         function onPromptForSecretChanged(msg) {
++            if (PasswordSync.autoRestarting) {
++                cancelDrainPrompt();
++                return;
++            }
++            PasswordSync.awaitingPrompt = true;
+             mainBlock.showPassword = false;
+             mainBlock.mainPasswordBox.forceActiveFocus();
+         }
+@@ -125,7 +204,10 @@
+         }
+         onUiVisibleChanged: {
+             if (uiVisible) {
++                PasswordSync.uiVisibleCount += 1;
+                 Window.window.requestActivate();
++            } else {
++                PasswordSync.uiVisibleCount = Math.max(0, PasswordSync.uiVisibleCount - 1);
+             }
+ 
+             if (blockUI) {
+@@ -133,7 +215,7 @@
+             } else if (uiVisible) {
+                 fadeoutTimer.restart();
+             }
+-            authenticator.startAuthenticating();
++            lockScreenUi.tryStartAuthentication();
+         }
+         onBlockUIChanged: {
+             if (blockUI) {
+@@ -181,7 +263,48 @@
+             interval: 3000
+             onTriggered: {
+                 root.clearPassword();
+-                authenticator.startAuthenticating();
++                lockScreenUi.tryStartAuthentication();
++            }
++        }
++
++        Timer {
++            id: keepAuthAliveTimer
++            interval: 500
++            repeat: true
++            running: !authenticator.unlocked
++                     && PasswordSync.uiVisibleCount === 0
++                     && PasswordSync.password.length === 0
++                     && mainBlock.mainPasswordBox.text.length === 0
++                     && !lockScreenRoot.blockUI
++            onTriggered: lockScreenUi.maintainUnattendedAuthentication()
++        }
++
++        Timer {
++            id: restartTimer
++            interval: 50
++            repeat: false
++            onTriggered: lockScreenUi.tryStartAuthentication()
++        }
++
++        Timer {
++            id: drainCancelTimer
++            interval: 0
++            repeat: false
++            onTriggered: {
++                if (!PasswordSync.drainCancelPending) {
++                    return;
++                }
++                PasswordSync.drainCancelPending = false;
++                if (PasswordSync.autoRestarting && !authenticator.unlocked
++                        && authenticator.state === 1) {
++                    authenticator.cancel();
++                }
++            }
++        }
++
++        Component.onDestruction: {
++            if (uiVisible) {
++                PasswordSync.uiVisibleCount = Math.max(0, PasswordSync.uiVisibleCount - 1);
+             }
+         }
+ 
+@@ -194,7 +317,10 @@
+             duration: Kirigami.Units.veryLongDuration * 2
+         }
+ 
+-        Component.onCompleted: launchAnimation.start();
++        Component.onCompleted: {
++            launchAnimation.start();
++            lockScreenUi.tryStartAuthentication();
++        }
+ 
+         WallpaperFader {
+             anchors.fill: parent
+@@ -291,6 +417,7 @@
+                 }
+ 
+                 onPasswordResult: password => {
++                    PasswordSync.awaitingPrompt = false;
+                     authenticator.respond(password)
+                 }
+ 
+--- a/contents/lockscreen/PasswordSync.qml
++++ b/contents/lockscreen/PasswordSync.qml
+@@ -10,4 +10,11 @@
+ 
+ QtObject {
+     property string password
++
++    property int uiVisibleCount: 0
++    property bool awaitingPrompt: false
++    property bool autoRestarting: false
++    property bool drainCancelPending: false
++    property double authStartedAt: 0
++    property double nextAttemptAt: 0
+ }

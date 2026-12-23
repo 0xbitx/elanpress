@@ -233,6 +233,7 @@ gpointer     fpi_device_get_udev_data (FpDevice                 *device,
 
 FpiDeviceAction fpi_device_get_current_action (FpDevice *device);
 gboolean fpi_device_action_is_cancelled (FpDevice *device);
+gboolean fpi_device_has_match_callback (FpDevice *device);
 
 GError * fpi_device_retry_new (FpDeviceRetry error);
 GError * fpi_device_error_new (FpDeviceError error);
